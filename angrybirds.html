@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<title>Angry Birds - Casa con Trofeo</title>
+<style>
+  body { margin:0; overflow:hidden; background:black; }
+  #score {
+    position:absolute;
+    top:10px;
+    left:50%;
+    transform:translateX(-50%);
+    font-family:Arial;
+    font-size:24px;
+    color:white;
+    z-index:1000;
+  }
+  canvas { display:block; position:absolute; top:0; left:0; background:#87CEEB; }
+</style>
+</head>
+<body>
+<div id="score">Izquierda: 0 | Derecha: 0</div>
+<canvas id="gameCanvas"></canvas>
+<script>
+
+// -------------------- PARTE 2: Setup, imágenes y clases --------------------
+
+/* Canvas setup */
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+
+/* Variables globales */
+let birdsLeft = [];
+let birdsRight = [];
+let currentTeam = 'left';
+let blocks = [];
+let scoreLeft = 0;
+let scoreRight = 0;
+let mouse = { x: 0, y: 0, down: false };
+const gravity = 0.6;
+const groundY = Math.floor(canvas.height - 80);
+let gameOver = false;
+
+/* Load images (if not found, code sigue dibujando con colores) */
+const birdImg = new Image();
+birdImg.src = 'bird1.jpg';
+const blockImg = new Image();
+blockImg.src = 'ladrillo.jpg';
+
+/* Utility to check if image loaded */
+function isImageLoaded(img) {
+    return img && img.complete && img.naturalWidth !== 0;
+}
+
+/* Bird class */
+class Bird {
+    constructor(x, y, team, index) {
+        this.x = x;
+        this.y = y;
+        this.startX = x;
+        this.startY = y;
+        this.radius = 20;
+        this.vx = 0;
+        this.vy = 0;
+        this.launched = false;
+        this.team = team; // 'left' | 'right'
+        this.index = index; // index in the team for slight offset stacking
+    }
+    draw() {
+        if (isImageLoaded(birdImg)) {
+            ctx.drawImage(birdImg, this.x - this.radius, this.y - this.radius, this.radius*2, this.radius*2);
+        } else {
+            ctx.beginPath();
+            ctx.fillStyle = this.team === 'left' ? '#e74c3c' : '#3498db';
+            ctx.arc(this.x, this.y, this.radius, 0, Math.PI*2);
+            ctx.fill();
+        }
+    }
+    update() {
+        if (this.launched) {
+            this.vy += gravity;
+            this.x += this.vx;
+            this.y += this.vy;
+            // ground collision
+            if (this.y + this.radius > groundY) {
+                this.y = groundY - this.radius;
+                this.vy *= -0.25;
+                this.vx *= 0.6;
+                if (Math.abs(this.vy) < 1) this.vy = 0;
+            }
+        }
+        this.draw();
+    }
+    resetToRest(x,y) {
+        this.startX = x;
+        this.startY = y;
+        this.x = x + (this.index*6); // slight offset
+        this.y = y - (this.index*3);
+        this.vx = 0; this.vy = 0;
+        this.launched = false;
+    }
+}
+
+/* Particle for exploded block */
+class Particle {
+    constructor(x, y, color, imgFragment=null) {
+        this.x = x;
+        this.y = y;
+        this.vx = (Math.random() - 0.5) * 8;
+        this.vy = (Math.random() - 1.5) * 8;
+        this.size = Math.random()*6 + 2;
+        this.color = color;
+        this.life = 80;
+        this.imgFragment = imgFragment; // optional image fragment (not used here)
+    }
+    update() {
+        this.vy += gravity * 0.2;
+        this.x += this.vx;
+        this.y += this.vy;
+        this.life--;
+    }
+    draw() {
+        if (this.imgFragment) {
+            // draw image fragment if provided (not implemented)
+            ctx.fillStyle = this.color;
+            ctx.fillRect(this.x, this.y, this.size, this.size);
+        } else {
+            ctx.fillStyle = this.color;
+            ctx.fillRect(this.x, this.y, this.size, this.size);
+        }
+    }
+}
+
+/* Block class */
+class Block {
+    constructor(x, y, w, h) {
+        this.x = x;
+        this.y = y;
+        this.w = w;
+        this.h = h;
+        this.hit = false;
+        this.particles = [];
+    }
+    draw() {
+        if (!this.hit) {
+            if (isImageLoaded(blockImg)) {
+                ctx.drawImage(blockImg, this.x, this.y, this.w, this.h);
+            } else {
+                ctx.fillStyle = '#8B4513';
+                ctx.fillRect(this.x, this.y, this.w, this.h);
+                ctx.strokeStyle = '#6e2c00';
+                ctx.strokeRect(this.x, this.y, this.w, this.h);
+            }
+        } else {
+            // update and draw particles
+            this.particles.forEach(p => { p.update(); p.draw(); });
+            // remove dead particles
+            this.particles = this.particles.filter(p => p.life > 0 && p.y < canvas.height + 200);
+        }
+    }
+    explode() {
+        // create particles colored like brick
+        for (let i=0;i<20;i++) {
+            const color = ['#b84b2b','#a13f23','#d06442'][Math.floor(Math.random()*3)];
+            const px = this.x + this.w * (Math.random()*0.9 + 0.05);
+            const py = this.y + this.h * (Math.random()*0.9 + 0.05);
+            this.particles.push(new Particle(px, py, color));
+        }
+    }
+}
+
+/* Star (prize) class - drawn in canvas as golden star */
+class Star {
+    constructor(x, y, radius=28) {
+        this.x = x;
+        this.y = y;
+        this.radius = radius;
+        this.collected = false;
+    }
+    draw() {
+        if (this.collected) return;
+        // draw golden star
+        const spikes = 5;
+        const outerRadius = this.radius;
+        const innerRadius = this.radius * 0.5;
+        let rot = Math.PI / 2 * 3;
+        let x = this.x;
+        let y = this.y;
+        ctx.beginPath();
+        ctx.moveTo(x, y - outerRadius);
+        for (let i = 0; i < spikes; i++) {
+            let ox = x + Math.cos(rot) * outerRadius;
+            let oy = y + Math.sin(rot) * outerRadius;
+            ctx.lineTo(ox, oy);
+            rot += Math.PI / spikes;
+            ox = x + Math.cos(rot) * innerRadius;
+            oy = y + Math.sin(rot) * innerRadius;
+            ctx.lineTo(ox, oy);
+            rot += Math.PI / spikes;
+        }
+        ctx.lineTo(x, y - outerRadius);
+        ctx.closePath();
+        // gradient fill
+        const grad = ctx.createLinearGradient(x - outerRadius, y - outerRadius, x + outerRadius, y + outerRadius);
+        grad.addColorStop(0, '#fff09a');
+        grad.addColorStop(0.5, '#ffd700');
+        grad.addColorStop(1, '#ffcc00');
+        ctx.fillStyle = grad;
+        ctx.fill();
+        ctx.strokeStyle = '#b8860b';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+    }
+    isTouchedBy(bird) {
+        if (this.collected) return false;
+        const dx = bird.x - this.x;
+        const dy = bird.y - this.y;
+        const dist = Math.sqrt(dx*dx + dy*dy);
+        return dist < (bird.radius + this.radius*0.6);
+    }
+}
+
+/* Resize handling */
+window.addEventListener('resize', () => {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    // recompute ground and star, but for simplicity we won't rebuild everything on resize in this prototype
+});
+// -------------------- PARTE 3: Construcción de casa (simétrica), postes y pájaros --------------------
+
+/* Catapult / post positions and rest posts */
+const leftCatapultX = Math.floor(canvas.width * 0.12);
+const rightCatapultX = Math.floor(canvas.width * 0.88);
+const postY = groundY - 30;
+const restOffsetY = 20; // birds rest slightly above post
+
+/* Create posts (just for drawing) */
+const posts = [
+    { x: leftCatapultX, y: postY },
+    { x: rightCatapultX, y: postY }
+];
+
+/* Create birds arrays (5 each) and place them on the post (stacked slightly) */
+const birdsPerTeam = 5;
+for (let i=0;i<birdsPerTeam;i++) {
+    birdsLeft.push(new Bird(leftCatapultX, postY - restOffsetY - i*6, 'left', i));
+    birdsRight.push(new Bird(rightCatapultX, postY - restOffsetY - i*6, 'right', i));
+}
+
+/* House / Chalet building: make it larger (4x blocks) but symmetric */
+/* original small sample was 5x6. Now double width & height to make ~4x blocks total */
+const blockSize = Math.min(60, Math.floor(canvas.width / 28)); // scale with screen
+const houseCols = 10; // wider
+const houseRows = 12; // taller
+const houseCenterX = Math.floor(canvas.width / 2);
+const houseStartX = houseCenterX - Math.floor((houseCols * blockSize)/2);
+const houseBaseY = groundY - 20;
+
+/* Build walls, keep center accessible to place star (prize) */
+for (let row = 0; row < houseRows; row++) {
+    for (let col = 0; col < houseCols; col++) {
+        // create a doorway and windows: leave a hole for door (center bottom), windows symmetrical
+        const x = houseStartX + col * blockSize;
+        const y = houseBaseY - blockSize * (row + 1);
+
+        // determine if current cell should be empty (door or windows)
+        const centerCol = Math.floor(houseCols / 2);
+        const doorHeightRows = 2;
+        const doorCols = 2; // door width of 2 blocks
+        const doorLeft = centerCol - Math.floor(doorCols/2);
+        const doorRight = doorLeft + doorCols - 1;
+        // windows on second floor (symmetrical)
+        const windowRow = 3;
+        const windowCols = [2, houseCols - 3]; // left and right window cols
+        // roof gap for triangular roof: we'll fill separately
+        // Create blocks except for the door and some windows
+        let skip = false;
+
+        // skip door blocks (two cols, bottom doorHeightRows rows)
+        if (row < doorHeightRows && col >= doorLeft && col <= doorRight) skip = true;
+
+        // create windows: leave holes at specific higher positions
+        if (row === windowRow && (col === 2 || col === houseCols - 3)) skip = true;
+
+        // leave a central area (2x2) for the prize - ensure the prize central cell is empty
+        const prizeCellRow = Math.floor(houseRows / 2);
+        const prizeCellCol = centerCol;
+        if (row === prizeCellRow && (col === prizeCellCol || col === prizeCellCol - 1)) skip = true;
+
+        if (!skip) {
+            blocks.push(new Block(x, y, blockSize, blockSize));
+        }
+    }
+}
+
+/* Roof: create triangular roof using offset rows */
+const roofRows = Math.floor(houseCols / 2);
+for (let r = 0; r < roofRows; r++) {
+    const rowWidth = houseCols - r*2;
+    const rowStartCol = r;
+    for (let c = 0; c < rowWidth; c++) {
+        const x = houseStartX + (rowStartCol + c) * blockSize;
+        const y = houseBaseY - blockSize * (houseRows + r + 1);
+        blocks.push(new Block(x, y, blockSize, blockSize));
+    }
+}
+
+/* Place the golden star prize in the center above the inner prize hole */
+const prizeX = houseStartX + (Math.floor(houseCols/2)) * blockSize + blockSize/2;
+const prizeY = houseBaseY - blockSize * (Math.floor(houseRows/2)) - blockSize/2;
+const prize = new Star(prizeX, prizeY, Math.floor(blockSize * 0.6));
+// -------------------- PARTE 4: Mouse control, launching, collisions --------------------
+
+/* Helper: get current rest bird per team (the first non-launched) */
+function getNextBird(team) {
+    if (team === 'left') return birdsLeft.find(b => !b.launched);
+    return birdsRight.find(b => !b.launched);
+}
+
+/* Mouse events */
+let draggingBird = null;
+canvas.addEventListener('mousedown', e => {
+    if (gameOver) return;
+    const mx = e.clientX;
+    const my = e.clientY;
+    // prefer the bird of current team if it's available
+    const next = getNextBird(currentTeam);
+    if (next && Math.hypot(mx - next.x, my - next.y) < next.radius + 10) {
+        draggingBird = next;
+        mouse.down = true;
+    } else {
+        // allow grabbing other birds (optional)
+        // try left birds
+        for (const b of [...birdsLeft, ...birdsRight]) {
+            if (!b.launched && Math.hypot(mx - b.x, my - b.y) < b.radius + 6) {
+                draggingBird = b;
+                mouse.down = true;
+                break;
+            }
+        }
+    }
+});
+
+canvas.addEventListener('mousemove', e => {
+    const rect = canvas.getBoundingClientRect();
+    mouse.x = e.clientX - rect.left;
+    mouse.y = e.clientY - rect.top;
+    if (draggingBird && !draggingBird.launched) {
+        // limit drag radius
+        const maxDrag = Math.min(220, canvas.width * 0.25);
+        const dx = mouse.x - draggingBird.startX;
+        const dy = mouse.y - draggingBird.startY;
+        const dist = Math.sqrt(dx*dx + dy*dy);
+        if (dist > maxDrag) {
+            const scale = maxDrag / dist;
+            draggingBird.x = draggingBird.startX + dx * scale;
+            draggingBird.y = draggingBird.startY + dy * scale;
+        } else {
+            draggingBird.x = mouse.x;
+            draggingBird.y = mouse.y;
+        }
+    }
+});
+
+canvas.addEventListener('mouseup', e => {
+    mouse.down = false;
+    if (draggingBird && !draggingBird.launched && !gameOver) {
+        // launch
+        const powerFactor = 0.16; // tuned for medium difficulty
+        draggingBird.vx = (draggingBird.startX - draggingBird.x) * powerFactor;
+        draggingBird.vy = (draggingBird.startY - draggingBird.y) * powerFactor;
+        draggingBird.launched = true;
+        // switch team after launching
+        currentTeam = (currentTeam === 'left') ? 'right' : 'left';
+        draggingBird = null;
+    } else {
+        draggingBird = null;
+    }
+});
+
+/* Collision check functions */
+function rectCollision(bird, block) {
+    return bird.x + bird.radius > block.x &&
+           bird.x - bird.radius < block.x + block.w &&
+           bird.y + bird.radius > block.y &&
+           bird.y - bird.radius < block.y + block.h;
+}
+
+/* Star collision handled in main loop */
+// -------------------- PARTE 5: Game loop, drawing UI, win logic --------------------
+
+function drawGroundAndPosts() {
+    // ground
+    ctx.fillStyle = '#654321';
+    ctx.fillRect(0, groundY, canvas.width, canvas.height - groundY);
+    // posts
+    posts.forEach(p => {
+        // vertical post
+        ctx.fillStyle = '#5a3b1a';
+        ctx.fillRect(p.x - 6, p.y - 80, 12, 80);
+        // horizontal rest peg
+        ctx.fillStyle = '#704214';
+        ctx.fillRect(p.x - 18, p.y - 90, 36, 8);
+    });
+}
+
+function drawUI() {
+    // score
+    const scoreText = `Izquierda: ${scoreLeft} | Derecha: ${scoreRight}`;
+    ctx.font = '22px Arial';
+    ctx.fillStyle = 'white';
+    ctx.textAlign = 'center';
+    ctx.fillText(scoreText, canvas.width/2, 36);
+
+    // turn indicator
+    ctx.font = '16px Arial';
+    ctx.fillStyle = 'white';
+    ctx.textAlign = 'left';
+    ctx.fillText('Turno: ' + (currentTeam === 'left' ? 'Izquierda' : 'Derecha'), 20, 36);
+}
+
+function updateAndDrawAll() {
+    // clear
+    ctx.clearRect(0,0,canvas.width,canvas.height);
+
+    // ground and posts
+    drawGroundAndPosts();
+
+    // draw prize star
+    prize.draw();
+
+    // draw and update blocks
+    blocks.forEach(bl => bl.draw());
+
+    // update birds
+    [...birdsLeft, ...birdsRight].forEach(b => b.update());
+
+    // draw dragging line (slingshot line) if applicable
+    const nextBird = getNextBird(currentTeam);
+    if (mouse.down && nextBird && !nextBird.launched) {
+        ctx.beginPath();
+        ctx.moveTo(nextBird.startX, nextBird.startY);
+        ctx.lineTo(nextBird.x, nextBird.y);
+        ctx.strokeStyle = '#222';
+        ctx.lineWidth = 4;
+        ctx.stroke();
+    }
+
+    // collisions: birds vs blocks
+    [...birdsLeft, ...birdsRight].forEach(bird => {
+        if (!bird.launched) return;
+        blocks.forEach(block => {
+            if (!block.hit && rectCollision(bird, block)) {
+                // explode block
+                block.hit = true;
+                block.explode();
+                // scoring: team that hit block gets points
+                if (bird.team === 'left') scoreLeft += 10;
+                else scoreRight += 10;
+            }
+        });
+    });
+
+    // birds vs prize
+    [...birdsLeft, ...birdsRight].forEach(bird => {
+        if (bird.launched && !prize.collected) {
+            if (prize.isTouchedBy(bird)) {
+                prize.collected = true;
+                gameOver = true;
+                const winner = bird.team === 'left' ? 'Izquierda' : 'Derecha';
+                setTimeout(()=> { alert(`¡${winner} ganó tocando la estrella!`); }, 50);
+            }
+        }
+    });
+
+    // draw score & UI
+    drawUI();
+}
+
+/* Start loop */
+function loop() {
+    if (!gameOver) updateAndDrawAll();
+    requestAnimationFrame(loop);
+}
+loop();
+
+/* Optional: restart function */
+function restartGame() {
+    // quick page reload for simplicity
+    location.reload();
+}
+
+/* Expose restart in console if needed */
+window.restartGame = restartGame;
+
+</script>
+</body>
+</html>
