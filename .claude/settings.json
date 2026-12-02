@@ -1,8 +1,0 @@
-{
-  "statusLine": { "type": "command", "command": ".claude/hooks/usage-statusline.sh", "refreshInterval": 30 },
-  "hooks": {
-    "PreToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": ".claude/hooks/usage-block.sh", "onFailure": "block" }] }],
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": ".claude/hooks/usage-block.sh" }] }],
-    "SubagentStart": [{ "hooks": [{ "type": "command", "command": ".claude/hooks/usage-block.sh" }] }]
-  }
-}
